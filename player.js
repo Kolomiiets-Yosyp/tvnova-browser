@@ -2,7 +2,7 @@
 'use strict';
 var S=TVN.load(); TVN.save(S);
 var channels=[],category='All Channels',query='',selected=-1,toastTimer=0,attempt=0;
-var hlsEngine=null,dashEngine=null,libraryLoads={};
+var hlsEngine=null,dashEngine=null,libraryLoads={},playback=null;
 function el(id){return document.getElementById(id)}
 function txt(id,value){el(id).textContent=value}
 function showToast(message){var node=el('toast');node.textContent=message;node.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(function(){node.classList.remove('show')},3400)}
@@ -25,55 +25,108 @@ function loadLibrary(url,globalName){
  });return libraryLoads[globalName];
 }
 function stopStream(){
+ if(playback&&playback.probe)playback.probe.abort();
+ playback=null;
  if(hlsEngine){hlsEngine.destroy();hlsEngine=null}
  if(dashEngine){dashEngine.reset();dashEngine=null}
  var v=el('videoPlayer');v.pause();v.removeAttribute('src');v.load();
 }
-function playVideo(v){
- var p=v.play();
- if(p&&typeof p.catch==='function')p.catch(function(err){
-  txt('playbackStatus','Press Play to start ('+(err&&err.name||'autoplay restriction')+').');
+function isCurrent(stream){return playback===stream&&stream.token===attempt}
+function failStream(stream,message){
+ if(!isCurrent(stream)||stream.failed)return;
+ stream.failed=true;txt('playbackStatus',message);showToast(message);
+}
+function playVideo(video,stream){
+ var mode=stream.mode,promise=video.play();
+ if(promise&&typeof promise.catch==='function')promise.catch(function(error){
+  if(!isCurrent(stream)||stream.mode!==mode||stream.failed||video.error||!error)return;
+  if(error.name==='NotAllowedError')txt('playbackStatus','Press Play to start playback.');
  });
 }
-function startStream(channel,token){
- var url=channel.url, v=el('videoPlayer');
- var isHls=/\.m3u8(?:[?#]|$)/i.test(url);
- var isDash=/\.mpd(?:[?#]|$)/i.test(url);
- if(location.protocol==='https:'&&/^http:\/\//i.test(url)){
-  txt('playbackStatus','HTTP source detected: an HTTPS page may block mixed-content video. Try an HTTPS stream URL.');
-  showToast('HTTP stream may be blocked on GitHub Pages.');
-  // HTTPS upgrade and mixed-content policies vary; do not prematurely prevent every HTTP source.
- }
- txt('playbackStatus','Connecting to '+channel.name+'…');
- function fail(message){if(token!==attempt)return;txt('playbackStatus',message);showToast(message)}
- if(isHls && v.canPlayType('application/vnd.apple.mpegurl')){
-  v.src=url;playVideo(v);return;
- }
- if(isHls){
+function streamFormat(url){
+ if(/\.m3u8(?:[?#]|$)|[?&](?:output|format|type)=(?:m3u8|hls)(?:[&#]|$)/i.test(url))return 'hls';
+ if(/\.mpd(?:[?#]|$)|[?&](?:output|format|type)=(?:mpd|dash)(?:[&#]|$)/i.test(url))return 'dash';
+ return '';
+}
+function mixedContent(url){return location.protocol==='https:'&&/^http:\/\//i.test(url)}
+function httpMessage(){return 'This stream uses HTTP. The browser may block it on this HTTPS page. Use an HTTPS stream URL.'}
+function startEngine(stream,format){
+ var video=el('videoPlayer');
+ stream.mode=format;
+ if(mixedContent(stream.url)){failStream(stream,httpMessage());return}
+ if(format==='hls'){
   loadLibrary('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','Hls').then(function(Hls){
-   if(token!==attempt)return;
-   if(!Hls.isSupported()){fail('HLS is not supported by this browser.');return}
+   if(!isCurrent(stream)||stream.failed)return;
+   if(!Hls.isSupported()){failStream(stream,'This browser does not support HLS playback for this stream.');return}
    hlsEngine=new Hls({enableWorker:true,maxBufferLength:30});
-   hlsEngine.on(Hls.Events.ERROR,function(evt,data){
-    if(token!==attempt||!data||!data.fatal)return;
-    if(data.type===Hls.ErrorTypes.NETWORK_ERROR)fail('HLS network error: source unreachable, HTTP blocked or CORS blocked.');
-    else if(data.type===Hls.ErrorTypes.MEDIA_ERROR)fail('HLS media error: unsupported codec or broken segments.');
-    else fail('HLS playback error: '+(data.details||'unknown reason'));
+   hlsEngine.on(Hls.Events.ERROR,function(event,data){
+    if(!data||!data.fatal)return;
+    var status=Number(data.response&&data.response.code);
+    if(status>=400&&status<=599)failStream(stream,'The stream server returned HTTP '+status+'. Check the source or refresh your playlist.');
+    else if(data.type===Hls.ErrorTypes.NETWORK_ERROR)failStream(stream,'Could not load the HLS stream. Check the source, network and browser access (CORS).');
+    else failStream(stream,'HLS playback failed. The stream may use an unsupported codec or contain invalid media.');
    });
-   hlsEngine.on(Hls.Events.MANIFEST_PARSED,function(){if(token===attempt)playVideo(v)});
-   hlsEngine.loadSource(url);hlsEngine.attachMedia(v);
-  }).catch(function(err){fail(err.message)});return;
- }
- if(isDash){
+   hlsEngine.on(Hls.Events.MANIFEST_PARSED,function(){if(isCurrent(stream)&&!stream.failed)playVideo(video,stream)});
+   hlsEngine.loadSource(stream.url);hlsEngine.attachMedia(video);
+  }).catch(function(){failStream(stream,'Could not load the HLS player. Check your connection and retry the channel.')});
+ }else{
   loadLibrary('https://cdn.jsdelivr.net/npm/dashjs@4/dist/dash.all.min.js','dashjs').then(function(dashjs){
-   if(token!==attempt)return;
-   if(typeof MediaSource==='undefined'){fail('DASH requires Media Source Extensions on this browser.');return}
+   if(!isCurrent(stream)||stream.failed)return;
+   if(typeof MediaSource==='undefined'){failStream(stream,'This browser does not support the Media Source Extensions required for DASH.');return}
    dashEngine=dashjs.MediaPlayer().create();
-   dashEngine.on(dashjs.MediaPlayer.events.ERROR,function(){fail('DASH failed: source, CORS or codec may be unsupported.')});
-   dashEngine.initialize(v,url,true);
-  }).catch(function(err){fail(err.message)});return;
+   dashEngine.on(dashjs.MediaPlayer.events.ERROR,function(){failStream(stream,'Could not play the DASH stream. Check the source, browser access (CORS) and codec.')});
+   dashEngine.initialize(video,stream.url,true);
+  }).catch(function(){failStream(stream,'Could not load the DASH player. Check your connection and retry the channel.')});
  }
- v.src=url;playVideo(v);
+}
+function probeStream(stream,fallback){
+ stream.mode='probe';
+ var controller=typeof AbortController==='function'?new AbortController():null;
+ stream.probe=controller;
+ var timer=setTimeout(function(){
+  if(controller)controller.abort();
+  failStream(stream,fallback);
+ },5000);
+ fetch(stream.url,controller?{signal:controller.signal}:{}).then(function(response){
+  if(response.body&&response.body.cancel)response.body.cancel().catch(function(){});
+  if(!isCurrent(stream)||stream.failed)return;
+  if(!response.ok){failStream(stream,'The stream server returned HTTP '+response.status+'. Check the source or refresh your playlist.');return}
+  var type=response.headers.get('Content-Type')||'';
+  var format=streamFormat(response.url);
+  if(/mpegurl/i.test(type))format='hls';
+  else if(/application\/dash\+xml/i.test(type))format='dash';
+  if(format)startEngine(stream,format);
+  else failStream(stream,fallback);
+ },function(){
+  failStream(stream,fallback);
+ }).then(function(){clearTimeout(timer);stream.probe=null});
+}
+function startStream(channel,token){
+ var video=el('videoPlayer');
+ var stream={url:channel.url,token:token,mode:'native',format:streamFormat(channel.url),failed:false,probe:null};
+ playback=stream;
+ txt('playbackStatus','Connecting to '+channel.name+'…');
+ if(stream.format==='dash'||stream.format==='hls'&&!video.canPlayType('application/vnd.apple.mpegurl')){
+  startEngine(stream,stream.format);return;
+ }
+ video.src=stream.url;playVideo(video,stream);
+}
+function onVideoError(){
+ var stream=playback,error=this.error;
+ if(!stream||!error||stream.failed||stream.mode==='probe'||error.code===1)return;
+ if(mixedContent(stream.url)){failStream(stream,httpMessage());return}
+ if(stream.mode==='native'&&stream.format==='hls'&&typeof MediaSource!=='undefined'){
+  stream.mode='hls';this.removeAttribute('src');this.load();
+  txt('playbackStatus','Retrying with the HLS player…');
+  startEngine(stream,'hls');return;
+ }
+ var reason=error.code===3?'Cannot decode this stream. The browser may not support its codec.':
+  error.code===2?'Could not load the stream. Check the source, network and browser access (CORS).':
+  'This browser could not open the stream. The URL, format or codec may be unsupported.';
+ if(stream.mode==='native'&&!stream.format&&(error.code===2||error.code===4)&&typeof fetch==='function'){
+  probeStream(stream,reason);return;
+ }
+ failStream(stream,reason);
 }
 function channelClick(channel){
   var idx=channels.indexOf(channel);if(idx<0)return;selected=idx;S.lastChannel=channel.url;TVN.save(S);
@@ -127,7 +180,12 @@ el('clearData').addEventListener('click',function(){if(!confirm('Clear all chann
 el('channelSearch').addEventListener('input',function(){query=this.value.trim().toLowerCase();drawChannels()});
 el('favoriteCurrent').addEventListener('click',function(){if(selected<0)return;var url=channels[selected].url,index=S.favorites.indexOf(url);if(index>=0)S.favorites.splice(index,1);else S.favorites.push(url);TVN.save(S);refreshFavorite();drawCategory();drawChannels()});
 el('fullScreen').addEventListener('click',function(){var v=el('videoPlayer');if(v.webkitEnterFullscreen){v.webkitEnterFullscreen()}else if(v.requestFullscreen){v.requestFullscreen()}else{showToast('Full screen is not available here.')}});
-el('videoPlayer').addEventListener('playing',function(){txt('playbackStatus','Playing · Stream connection established')});el('videoPlayer').addEventListener('waiting',function(){txt('playbackStatus','Buffering…')});el('videoPlayer').addEventListener('error',function(){var e=this.error,code=e&&e.code||0;var reasons={1:'Playback was aborted.',2:'Network error or blocked media request.',3:'Decode failed: unsupported codec or corrupt segments.',4:'Media type, URL or codec is unsupported.'};txt('playbackStatus',reasons[code]||'Media failed. Check URL, CORS and codec.');showToast('Stream failed. See playback status for details.')});
+el('videoPlayer').addEventListener('playing',function(){
+ if(!playback)return;
+ playback.failed=false;txt('playbackStatus','Playing · Stream connection established');
+});el('videoPlayer').addEventListener('waiting',function(){
+ if(playback&&!playback.failed&&playback.mode!=='probe')txt('playbackStatus','Buffering…');
+});el('videoPlayer').addEventListener('error',onVideoError);
 window.addEventListener('keydown',function(e){
  if(!el('settingsModal').hidden){if(e.key==='Escape'||e.key==='Backspace'&&e.target.tagName!=='INPUT'){e.preventDefault();closeModal()}return}
  if(e.key==='Escape'||e.key==='Backspace'||e.key==='BrowserBack'){e.preventDefault();if(channels.length)openModal();return}
