@@ -48,12 +48,13 @@ function streamFormat(url){
  if(/\.mpd(?:[?#]|$)|[?&](?:output|format|type)=(?:mpd|dash)(?:[&#]|$)/i.test(url))return 'dash';
  return '';
 }
-function mixedContent(url){return location.protocol==='https:'&&/^http:\/\//i.test(url)}
-function httpMessage(){return 'This stream uses HTTP. The browser may block it on this HTTPS page. Use an HTTPS stream URL.'}
+function connectionFailure(stream,message){
+ if(!stream.upgraded)return message;
+ return message+' This channel was saved with an HTTP URL. Ask your provider for a working HTTPS stream URL.';
+}
 function startEngine(stream,format){
  var video=el('videoPlayer');
  stream.mode=format;
- if(mixedContent(stream.url)){failStream(stream,httpMessage());return}
  if(format==='hls'){
   loadLibrary('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','Hls').then(function(Hls){
    if(!isCurrent(stream)||stream.failed)return;
@@ -63,7 +64,7 @@ function startEngine(stream,format){
     if(!data||!data.fatal)return;
     var status=Number(data.response&&data.response.code);
     if(status>=400&&status<=599)failStream(stream,'The stream server returned HTTP '+status+'. Check the source or refresh your playlist.');
-    else if(data.type===Hls.ErrorTypes.NETWORK_ERROR)failStream(stream,'Could not load the HLS stream. Check the source, network and browser access (CORS).');
+    else if(data.type===Hls.ErrorTypes.NETWORK_ERROR)failStream(stream,connectionFailure(stream,'Could not load the HLS stream. Check the source, network and browser access (CORS).'));
     else failStream(stream,'HLS playback failed. The stream may use an unsupported codec or contain invalid media.');
    });
    hlsEngine.on(Hls.Events.MANIFEST_PARSED,function(){if(isCurrent(stream)&&!stream.failed)playVideo(video,stream)});
@@ -74,7 +75,7 @@ function startEngine(stream,format){
    if(!isCurrent(stream)||stream.failed)return;
    if(typeof MediaSource==='undefined'){failStream(stream,'This browser does not support the Media Source Extensions required for DASH.');return}
    dashEngine=dashjs.MediaPlayer().create();
-   dashEngine.on(dashjs.MediaPlayer.events.ERROR,function(){failStream(stream,'Could not play the DASH stream. Check the source, browser access (CORS) and codec.')});
+   dashEngine.on(dashjs.MediaPlayer.events.ERROR,function(){failStream(stream,connectionFailure(stream,'Could not play the DASH stream. Check the source, browser access (CORS) and codec.'))});
    dashEngine.initialize(video,stream.url,true);
   }).catch(function(){failStream(stream,'Could not load the DASH player. Check your connection and retry the channel.')});
  }
@@ -103,9 +104,11 @@ function probeStream(stream,fallback){
 }
 function startStream(channel,token){
  var video=el('videoPlayer');
- var stream={url:channel.url,token:token,mode:'native',format:streamFormat(channel.url),failed:false,probe:null};
+ var upgraded=location.protocol==='https:'&&/^http:\/\//i.test(channel.url);
+ var url=upgraded?channel.url.replace(/^http:/i,'https:'):channel.url;
+ var stream={url:url,upgraded:upgraded,token:token,mode:'native',format:streamFormat(url),failed:false,probe:null};
  playback=stream;
- txt('playbackStatus','Connecting to '+channel.name+'…');
+ txt('playbackStatus','Connecting to '+channel.name+(upgraded?' over HTTPS':'')+'…');
  if(stream.format==='dash'||stream.format==='hls'&&!video.canPlayType('application/vnd.apple.mpegurl')){
   startEngine(stream,stream.format);return;
  }
@@ -114,7 +117,6 @@ function startStream(channel,token){
 function onVideoError(){
  var stream=playback,error=this.error;
  if(!stream||!error||stream.failed||stream.mode==='probe'||error.code===1)return;
- if(mixedContent(stream.url)){failStream(stream,httpMessage());return}
  if(stream.mode==='native'&&stream.format==='hls'&&typeof MediaSource!=='undefined'){
   stream.mode='hls';this.removeAttribute('src');this.load();
   txt('playbackStatus','Retrying with the HLS player…');
@@ -123,6 +125,7 @@ function onVideoError(){
  var reason=error.code===3?'Cannot decode this stream. The browser may not support its codec.':
   error.code===2?'Could not load the stream. Check the source, network and browser access (CORS).':
   'This browser could not open the stream. The URL, format or codec may be unsupported.';
+ if(error.code!==3)reason=connectionFailure(stream,reason);
  if(stream.mode==='native'&&!stream.format&&(error.code===2||error.code===4)&&typeof fetch==='function'){
   probeStream(stream,reason);return;
  }
