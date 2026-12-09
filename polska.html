@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101817">
+  <title>Польські канали · TVNova</title>
+  <link rel="stylesheet" href="player.css">
+  <style>
+    body { height: auto; min-height: 100vh; overflow: auto; }
+    .guide { width: min(100% - 2rem, 52rem); margin: 2rem auto; }
+    .guide h1 { margin: 1.5rem 0 1rem; }
+    .guide h2 { font-size: 1.2rem; margin: 1.8rem 0 .7rem; }
+    .guide ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; padding: 0; list-style: none; }
+    .guide a { color: #b7f4d0; }
+    .guide li a { display: block; min-height: 5rem; padding: .9rem 1rem; border: 1px solid #395348; border-radius: .6rem; background: #192622; text-decoration: none; }
+    .guide li span { display: block; margin-top: .35rem; color: #d3ded7; font-size: .9rem; }
+    .guide a:focus, .guide a:hover { outline: 2px solid #b7f4d0; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main class="guide">
+    <a href="./">← TVNova</a>
+    <h1>Польські канали</h1>
+    <section aria-labelledby="free">
+      <h2 id="free">Без платної підписки в Польщі</h2>
+      <ul>
+        <li><a href="https://vod.tvp.pl/live,1/tvp-1,399697"><strong>TVP1</strong><span>TVP VOD · може знадобитися вхід</span></a></li>
+        <li><a href="https://vod.tvp.pl/live,1/tvp-2,399698"><strong>TVP2</strong><span>TVP VOD · може знадобитися вхід</span></a></li>
+        <li><a href="https://vod.tvp.pl/na-zywo"><strong>TVP Info</strong><span>Вибери TVP Info у розділі «Na żywo»</span></a></li>
+        <li><a href="https://sport.tvp.pl/transmisje"><strong>TVP Sport</strong><span>Прямі спортивні трансляції</span></a></li>
+        <li><a href="https://player.pl/live"><strong>TVN</strong><span>Вибери TVN після входу в Player</span></a></li>
+      </ul>
+      <p>За межами Польщі мовник може обмежувати перегляд.</p>
+    </section>
+    <section aria-labelledby="paid">
+      <h2 id="paid">Прямий ефір онлайн за підпискою</h2>
+      <ul>
+        <li><a href="https://tvn24.pl/plus/na-zywo/tvn24-vc8346062"><strong>TVN24</strong><span>TVN24+</span></a></li>
+        <li><a href="https://player.pl/live"><strong>TVN Style</strong><span>Вибери TVN Style у Player</span></a></li>
+        <li><a href="https://polsatboxgo.pl/"><strong>Polsat</strong><span>Polsat Box Go · у Польщі також безкоштовно через антену</span></a></li>
+      </ul>
+      <p>Polsat також можна перевірити в <a href="https://pilot.wp.pl/oferta/1/">Pilot WP Starter</a>. Доступ залежить від регіону й умов сервісу.</p>
+    </section>
+  </main>
+</body>
+</html>
