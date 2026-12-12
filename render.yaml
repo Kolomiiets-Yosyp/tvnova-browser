@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: tvnova-relay
+    runtime: node
+    plan: free
+    buildCommand: node --check relay/server.mjs
+    startCommand: node relay/server.mjs
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: RELAY_KEY
+        generateValue: true
+      - key: STREAM_ORIGINS
+        sync: false

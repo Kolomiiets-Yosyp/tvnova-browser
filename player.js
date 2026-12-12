@@ -50,7 +50,7 @@ function streamFormat(url){
 }
 function connectionFailure(stream,message){
  if(!stream.upgraded)return message;
- return message+' This channel was saved with an HTTP URL. Ask your provider for a working HTTPS stream URL.';
+ return message+' This channel was saved with an HTTP URL. Connect a private relay in Settings to use the original HTTP URL.';
 }
 function startEngine(stream,format){
  var video=el('videoPlayer');
@@ -102,21 +102,51 @@ function probeStream(stream,fallback){
   failStream(stream,fallback);
  }).then(function(){clearTimeout(timer);stream.probe=null});
 }
-function startStream(channel,token){
+function relayAddress(url,kind){
+ var base=S.relayUrl;
+ return fetch(base+'/open',{
+  method:'POST',headers:{Authorization:'Bearer '+S.relayKey,'Content-Type':'application/json'},
+  body:JSON.stringify({url:url,kind:kind}),credentials:'omit',redirect:'error'
+ }).then(function(response){
+  if(response.status===401)throw Error('Check the relay key in Settings.');
+  if(response.status===403)throw Error('Add the stream provider to STREAM_ORIGINS on your relay.');
+  if(!response.ok)throw Error('Relay returned HTTP '+response.status+'.');
+  return response.json();
+ }).then(function(data){
+  if(!data||!/^\/media\/[A-Za-z0-9_-]+$/.test(data.path))throw Error('Invalid relay response.');
+  return base+data.path;
+ });
+}
+function useRelay(url){
+ return S.relayUrl&&S.relayKey&&/^http:\/\//i.test(url);
+}
+function connectVideo(stream){
  var video=el('videoPlayer');
- var upgraded=location.protocol==='https:'&&/^http:\/\//i.test(channel.url);
- var url=upgraded?channel.url.replace(/^http:/i,'https:'):channel.url;
- var stream={url:url,upgraded:upgraded,token:token,mode:'native',format:streamFormat(url),failed:false,probe:null};
- playback=stream;
- txt('playbackStatus','Connecting to '+channel.name+(upgraded?' over HTTPS':'')+'…');
+ stream.mode='native';
  if(stream.format==='dash'||stream.format==='hls'&&!video.canPlayType('application/vnd.apple.mpegurl')){
   startEngine(stream,stream.format);return;
  }
  video.src=stream.url;playVideo(video,stream);
 }
+function startStream(channel,token){
+ var relayed=useRelay(channel.url)&&streamFormat(channel.url)!=='dash';
+ var upgraded=!relayed&&location.protocol==='https:'&&/^http:\/\//i.test(channel.url);
+ var url=upgraded?channel.url.replace(/^http:/i,'https:'):channel.url;
+ var stream={url:url,upgraded:upgraded,token:token,mode:'native',format:streamFormat(url),failed:false,probe:null};
+ playback=stream;
+ txt('playbackStatus','Connecting to '+channel.name+(upgraded?' over HTTPS':'')+'…');
+ if(relayed){
+  stream.mode='relay';
+  txt('playbackStatus','Connecting through your relay…');
+  relayAddress(channel.url,'media').then(function(address){
+   if(!isCurrent(stream))return;
+   stream.url=address;connectVideo(stream);
+  }).catch(function(error){failStream(stream,'Could not connect through your relay. '+error.message)});
+ }else connectVideo(stream);
+}
 function onVideoError(){
  var stream=playback,error=this.error;
- if(!stream||!error||stream.failed||stream.mode==='probe'||error.code===1)return;
+ if(!stream||!error||stream.failed||(stream.mode==='probe'||stream.mode==='relay')||error.code===1)return;
  if(stream.mode==='native'&&stream.format==='hls'&&typeof MediaSource!=='undefined'){
   stream.mode='hls';this.removeAttribute('src');this.load();
   txt('playbackStatus','Retrying with the HLS player…');
@@ -158,7 +188,22 @@ function updateUI(){
   if(has){drawCategory();drawChannels();if(selected===-1&&S.lastChannel){var idx=channels.findIndex(function(c){return c.url===S.lastChannel});if(idx>=0){selected=idx;txt('playingTitle',channels[idx].name);txt('playingGroup',channels[idx].group);el('favoriteCurrent').hidden=false;refreshFavorite();drawChannels()}}}
 }
 function closeModal(){el('settingsModal').hidden=true}
-function openModal(){el('settingsModal').hidden=false;txt('settingsDeviceId',S.deviceId);txt('settingsCount',channels.length);el('playlistUrl').value=S.url||'';txt('importMessage','')}
+function saveRelay(){
+ var address=el('relayUrl').value.trim(),key=el('relayKey').value.trim();
+ try{
+  if(address||key){
+   var url=new URL(address);
+   if(url.protocol!=='https:'||url.href!==url.origin+'/'||!key)throw Error();
+   address=url.origin;
+  }
+ }catch(e){txt('relayMessage','Enter an HTTPS origin and relay key, or clear both fields to disconnect.');return}
+ var oldUrl=S.relayUrl,oldKey=S.relayKey;
+ S.relayUrl=address;S.relayKey=key;
+ if(!TVN.save(S)){S.relayUrl=oldUrl;S.relayKey=oldKey;txt('relayMessage','Cannot save relay settings on this TV.');return}
+ txt('relayMessage',address?'Saved. Select an HTTP channel to start playback.':'Relay disconnected.');
+}
+el('saveRelay').addEventListener('click',saveRelay);
+function openModal(){el('relayUrl').value=S.relayUrl||'';el('relayKey').value=S.relayKey||'';txt('relayMessage','');el('settingsModal').hidden=false;txt('settingsDeviceId',S.deviceId);txt('settingsCount',channels.length);el('playlistUrl').value=S.url||'';txt('importMessage','')}
 function importText(text){
  if(text.length>2500000)throw Error('File exceeds 2.5 MB prototype storage limit.');
  var parsed=TVN.parseM3U(text);if(!parsed.length)throw Error('No HTTP(S) channels were found in this file.');
@@ -174,7 +219,8 @@ function importCfg(text){
 function loadFromUrl(url){
  if(!/^https?:\/\//i.test(url||'')){txt('importMessage','Use a valid http:// or https:// URL.');return}
  txt('importMessage','Fetching playlist (the server must permit TV/browser access)…');
- fetch(url,{cache:'no-store'}).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.text()}).then(function(text){importText(text);S.url=url;TVN.save(S)}).catch(function(err){txt('importMessage','Could not fetch URL: '+err.message+' (CORS/network limitations may apply).')})
+ var address=useRelay(url)?relayAddress(url,'playlist'):Promise.resolve(url);
+ address.then(function(path){return fetch(path,{cache:'no-store'})}).then(function(r){if(!r.ok)throw Error('HTTP '+r.status);return r.text()}).then(function(text){importText(text);S.url=url;TVN.save(S)}).catch(function(err){txt('importMessage','Could not fetch URL: '+err.message+' (CORS/network limitations may apply).')})
 }
 function readFile(input,cb){var file=input.files&&input.files[0];input.value='';if(!file)return;var fr=new FileReader();fr.onload=function(){try{cb(String(fr.result))}catch(err){txt('importMessage',err.message);showToast(err.message)}};fr.onerror=function(){txt('importMessage','Unable to read file')};fr.readAsText(file,'UTF-8')}
 el('settingsButton').addEventListener('click',openModal);el('manageButton').addEventListener('click',openModal);el('emptyImport').addEventListener('click',openModal);el('emptyAbout').addEventListener('click',function(){showToast('Import M3U in Settings. Remote sync will be built later.')});el('closeSettings').addEventListener('click',closeModal);el('settingsModal').addEventListener('click',function(e){if(e.target===el('settingsModal'))closeModal()});
