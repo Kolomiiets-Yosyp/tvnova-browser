@@ -50,21 +50,29 @@ function streamFormat(url){
 }
 function connectionFailure(stream,message){
  if(!stream.upgraded)return message;
- return message+' This channel was saved with an HTTP URL. Connect a private relay in Settings to use the original HTTP URL.';
+ return 'Could not play the HTTPS version of this HTTP channel. Use the provider’s HTTPS playlist or connect your private HTTPS relay in Settings.';
 }
 function startEngine(stream,format){
  var video=el('videoPlayer');
  stream.mode=format;
+ if(format==='hls')stream.hlsTried=true;
  if(format==='hls'){
   loadLibrary('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js','Hls').then(function(Hls){
    if(!isCurrent(stream)||stream.failed)return;
    if(!Hls.isSupported()){failStream(stream,'This browser does not support HLS playback for this stream.');return}
    hlsEngine=new Hls({enableWorker:true,maxBufferLength:30});
    hlsEngine.on(Hls.Events.ERROR,function(event,data){
-    if(!data||!data.fatal)return;
+    if(!isCurrent(stream)||!data||!data.fatal)return;
     var status=Number(data.response&&data.response.code);
     if(status>=400&&status<=599)failStream(stream,'The stream server returned HTTP '+status+'. Check the source or refresh your playlist.');
-    else if(data.type===Hls.ErrorTypes.NETWORK_ERROR)failStream(stream,connectionFailure(stream,'Could not load the HLS stream. Check the source, network and browser access (CORS).'));
+    else if(data.type===Hls.ErrorTypes.NETWORK_ERROR){
+     if(!stream.nativeTried){
+      hlsEngine.destroy();hlsEngine=null;
+      stream.mode='native';stream.nativeTried=true;
+      txt('playbackStatus','Trying the TV video player…');
+      video.src=stream.url;playVideo(video,stream);
+     }else failStream(stream,connectionFailure(stream,'The HLS playlist or a media segment could not be loaded.'));
+    }
     else failStream(stream,'HLS playback failed. The stream may use an unsupported codec or contain invalid media.');
    });
    hlsEngine.on(Hls.Events.MANIFEST_PARSED,function(){if(isCurrent(stream)&&!stream.failed)playVideo(video,stream)});
@@ -126,6 +134,7 @@ function connectVideo(stream){
  if(stream.format==='dash'||stream.format==='hls'&&!video.canPlayType('application/vnd.apple.mpegurl')){
   startEngine(stream,stream.format);return;
  }
+ stream.nativeTried=true;
  video.src=stream.url;playVideo(video,stream);
 }
 function startStream(channel,token){
@@ -147,7 +156,7 @@ function startStream(channel,token){
 function onVideoError(){
  var stream=playback,error=this.error;
  if(!stream||!error||stream.failed||(stream.mode==='probe'||stream.mode==='relay')||error.code===1)return;
- if(stream.mode==='native'&&stream.format==='hls'&&typeof MediaSource!=='undefined'){
+ if(stream.mode==='native'&&stream.format==='hls'&&!stream.hlsTried&&typeof MediaSource!=='undefined'){
   stream.mode='hls';this.removeAttribute('src');this.load();
   txt('playbackStatus','Retrying with the HLS player…');
   startEngine(stream,'hls');return;
@@ -161,9 +170,12 @@ function onVideoError(){
  }
  failStream(stream,reason);
 }
-function channelClick(channel){
+function channelClick(channel,button){
   var idx=channels.indexOf(channel);if(idx<0)return;selected=idx;S.lastChannel=channel.url;TVN.save(S);
-  txt('playingTitle',channel.name);txt('playingGroup',channel.group);el('favoriteCurrent').hidden=false;refreshFavorite();drawChannels();
+  txt('playingTitle',channel.name);txt('playingGroup',channel.group);el('favoriteCurrent').hidden=false;refreshFavorite();
+  var previous=el('channelList').querySelector('.selected');
+  if(previous)previous.classList.remove('selected');
+  button.classList.add('selected');
   attempt++;var token=attempt;
   stopStream();el('videoEmpty').hidden=true;el('videoEmpty').style.display='none';
   startStream(channel,token);
@@ -173,19 +185,19 @@ function drawChannels(){
   var list=el('channelList'),items=filtered();list.innerHTML='';txt('categoryHeading',category);txt('channelCount',items.length+' channels');
   if(!items.length){var note=document.createElement('p');note.textContent='No channels found';note.style.cssText='color:#849b90;padding:18px';list.appendChild(note);return}
   items.forEach(function(c,ix){
-    var b=document.createElement('button');b.className='channel-item'+(channels.indexOf(c)===selected?' selected':'');b.type='button';b.title=c.name;
+    var b=document.createElement('button');b.className='channel-item'+(c===channels[selected]?' selected':'');b.type='button';b.title=c.name;
     var number=document.createElement('span');number.className='ch-number';number.textContent=('00'+(ix+1)).slice(-3);
     var logo=document.createElement('span');if(htmlSafeImage(c.logo)){var im=document.createElement('img');im.className='ch-logo';im.src=c.logo;im.loading='lazy';im.onerror=function(){im.replaceWith(Object.assign(document.createElement('span'),{className:'ch-logo ch-no-logo',textContent:'▶'}))};logo.appendChild(im)}else{logo.className='ch-logo ch-no-logo';logo.textContent='▶'}
     var info=document.createElement('span');info.className='ch-info';var name=document.createElement('b'),desc=document.createElement('small');name.textContent=c.name;desc.textContent=c.group;info.append(name,desc);
     var star=document.createElement('span');star.className='ch-star';star.textContent=S.favorites.indexOf(c.url)!==-1?'★':'';
-    b.append(number,logo,info,star);b.addEventListener('click',function(){channelClick(c)});list.appendChild(b)
+    b.append(number,logo,info,star);b.addEventListener('click',function(){channelClick(c,b)});list.appendChild(b)
   });
 }
 function updateUI(){
   channels=TVN.parseM3U(S.m3u);txt('settingsCount',channels.length);
   var has=channels.length>0;el('watchLayout').hidden=!has;el('emptyLayout').hidden=has;
   txt('playlistInfo',channels.length+' channels saved locally');
-  if(has){drawCategory();drawChannels();if(selected===-1&&S.lastChannel){var idx=channels.findIndex(function(c){return c.url===S.lastChannel});if(idx>=0){selected=idx;txt('playingTitle',channels[idx].name);txt('playingGroup',channels[idx].group);el('favoriteCurrent').hidden=false;refreshFavorite();drawChannels()}}}
+  if(has){drawCategory();if(selected===-1&&S.lastChannel){var idx=channels.findIndex(function(c){return c.url===S.lastChannel});if(idx>=0){selected=idx;txt('playingTitle',channels[idx].name);txt('playingGroup',channels[idx].group);el('favoriteCurrent').hidden=false;refreshFavorite()}}drawChannels()}
 }
 function closeModal(){el('settingsModal').hidden=true}
 function saveRelay(){
