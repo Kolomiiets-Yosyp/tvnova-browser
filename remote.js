@@ -59,7 +59,12 @@
     current.classList.add('tvn-remote-focused');
     if (settingsOpen()) lastModal = target;
     else lastMain = target;
-    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+    if (isTextEditing(target)) {
+      // Highlight the field for navigation. OK starts editing.
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    } else {
+      try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+    }
     if (!opts || !opts.noScroll) {
       try { target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' }); }
       catch (e) { target.scrollIntoView(false); }
@@ -215,9 +220,17 @@
     if (!isNav && key !== 'Enter' && key !== 'Back' && key !== 'MediaPlayPause' && key !== 'ChannelUp' && key !== 'ChannelDown') return;
     // Do not hijack input typing and the TV browser's built-in soft keyboard.
     if (isTextEditing(document.activeElement)) {
-      if (key === 'Back' && document.activeElement.tagName !== 'TEXTAREA') {
-        document.activeElement.blur();
-      } else { return; }
+      var field = document.activeElement;
+      // Preserve native deletion and caret movement, including during IME input.
+      // Keep the older player shortcuts from handling this same event.
+      e.stopImmediatePropagation();
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Backspace' || e.keyCode === 8) return;
+      if (key === 'Back' || (key === 'Enter' && field.tagName !== 'TEXTAREA')) {
+        e.preventDefault();
+        prepare();
+        moveFocus(field);
+      }
+      return;
     }
     e.preventDefault(); e.stopImmediatePropagation();
     if (key === 'MediaPlayPause') {
