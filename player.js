@@ -48,6 +48,16 @@ function streamFormat(url){
  if(/\.mpd(?:[?#]|$)|[?&](?:output|format|type)=(?:mpd|dash)(?:[&#]|$)/i.test(url))return 'dash';
  return '';
 }
+function describeHlsRequest(data){
+ var detail=data.details||'';
+ var part=/^manifest/i.test(detail)?'main playlist':
+  /^(level|audioTrack|subtitleTrack)/i.test(detail)?'track playlist':
+  /^frag/i.test(detail)?'media segment':/^key/i.test(detail)?'media key':'stream resource';
+ var status=Number(data.response&&data.response.code);
+ if(status>=400&&status<=599)return 'HLS '+part+' returned HTTP '+status+'.';
+ if(/timeout/i.test(detail))return 'The HLS '+part+' request timed out.';
+ return 'Could not load the HLS '+part+'. No HTTP error status was available.';
+}
 function startEngine(stream,format){
  var video=el('videoPlayer');
  stream.mode=format;
@@ -60,14 +70,15 @@ function startEngine(stream,format){
    hlsEngine.on(Hls.Events.ERROR,function(event,data){
     if(!isCurrent(stream)||!data||!data.fatal)return;
     var status=Number(data.response&&data.response.code);
-    if(status>=400&&status<=599)failStream(stream,'The stream server returned HTTP '+status+'. Check the source or refresh your playlist.');
+    if(status>=400&&status<=599)failStream(stream,describeHlsRequest(data));
     else if(data.type===Hls.ErrorTypes.NETWORK_ERROR){
+     stream.hlsFailure=describeHlsRequest(data);
      if(!stream.nativeTried){
       hlsEngine.destroy();hlsEngine=null;
       stream.mode='native';stream.nativeTried=true;
       txt('playbackStatus','Trying the TV video player…');
       video.src=stream.url;playVideo(video,stream);
-     }else failStream(stream,'The HLS playlist or a media segment could not be loaded.');
+     }else failStream(stream,stream.hlsFailure);
     }
     else failStream(stream,'HLS playback failed. The stream may use an unsupported codec or contain invalid media.');
    });
@@ -162,7 +173,7 @@ function onVideoError(){
  if(stream.mode==='native'&&!stream.format&&(error.code===2||error.code===4)&&typeof fetch==='function'){
   probeStream(stream,reason);return;
  }
- failStream(stream,reason);
+ failStream(stream,stream.hlsFailure||reason);
 }
 function channelClick(channel,button){
   var idx=channels.indexOf(channel);if(idx<0)return;selected=idx;S.lastChannel=channel.url;TVN.save(S);
